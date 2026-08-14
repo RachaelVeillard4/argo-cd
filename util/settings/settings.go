@@ -4,50 +4,54 @@ import (
 	"sync"
 )
 
-// Settings represents the Argo CD settings.
-type Settings struct {
-	OIDCIssuer       string
-	OIDCClientID     string
-	OIDCClientSecret string
+type OIDCConfig struct {
+	Issuer       string
+	ClientID     string
+	ClientSecret string
 }
 
-// SettingsManager manages settings and notifies subscribers of changes.
+type Settings struct {
+	OIDC OIDCConfig
+}
+
 type SettingsManager struct {
 	mu          sync.RWMutex
 	settings    *Settings
-	subscribers []func(*Settings)
+	subscribers []chan *Settings
 }
 
-// NewSettingsManager creates a new SettingsManager.
-func NewSettingsManager(initialSettings *Settings) *SettingsManager {
+func NewSettingsManager(initial *Settings) *SettingsManager {
 	return &SettingsManager{
-		settings: initialSettings,
+		settings: initial,
 	}
 }
 
-// GetSettings returns the current settings.
 func (m *SettingsManager) GetSettings() *Settings {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.settings
 }
 
-// UpdateSettings updates the settings and notifies all subscribers.
 func (m *SettingsManager) UpdateSettings(newSettings *Settings) {
 	m.mu.Lock()
 	m.settings = newSettings
-	subscribers := make([]func(*Settings), len(m.subscribers))
+	subscribers := make([]chan *Settings, len(m.subscribers))
 	copy(subscribers, m.subscribers)
 	m.mu.Unlock()
 
-	for _, sub := range subscribers {
-		sub(newSettings)
+	for _, ch := range subscribers {
+		select {
+		case ch <- newSettings:
+		default:
+		}
 	}
 }
 
-// Subscribe registers a callback to be notified when settings change.
-func (m *SettingsManager) Subscribe(callback func(*Settings)) {
+func (m *SettingsManager) Subscribe() chan *Settings {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.subscribers = append(m.subscribers, callback)
+	ch := make(chan *Settings, 10)
+	ch <- m.settings
+	m.subscribers = append(m.subscribers, ch)
+	return ch
 }
