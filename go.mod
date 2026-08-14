@@ -1,3 +1,3 @@
 module github.com/argoproj/argo-cd
 
-go 1.21
+go 1.18
