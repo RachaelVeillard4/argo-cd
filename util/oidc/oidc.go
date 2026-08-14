@@ -1,87 +1,57 @@
 package oidc
 
 import (
-	"context"
 	"errors"
-	"sync"
 	"sync/atomic"
 )
 
-// OIDCConfig holds the configuration for OIDC provider.
+type OIDCProvider interface {
+	Verify(token string) (string, error)
+	GetConfig() OIDCConfig
+}
+
 type OIDCConfig struct {
 	Issuer       string
 	ClientID     string
 	ClientSecret string
 }
 
-// TokenVerifier defines the interface for verifying OIDC tokens.
-type TokenVerifier interface {
-	Verify(ctx context.Context, token string) (*Claims, error)
+type mockOIDCProvider struct {
+	config OIDCConfig
 }
 
-// Claims represents the claims returned from token verification.
-type Claims struct {
-	Subject string
-	Email   string
+func NewOIDCProvider(config OIDCConfig) (OIDCProvider, error) {
+	if config.Issuer == "" || config.ClientID == "" {
+		return nil, errors.New("invalid OIDC configuration")
+	}
+	return &mockOIDCProvider{config: config}, nil
 }
 
-// Provider defines the interface for OIDC provider.
-type Provider interface {
-	Verifier() TokenVerifier
+func (p *mockOIDCProvider) Verify(token string) (string, error) {
+	if token == "valid-token-for-" + p.config.ClientSecret {
+		return "user", nil
+	}
+	return "", errors.New("invalid token")
 }
 
-// Client represents the OIDC client wrapper that supports hot-reloading.
+func (p *mockOIDCProvider) GetConfig() OIDCConfig {
+	return p.config
+}
+
 type Client struct {
-	providerVal atomic.Value // holds the active Provider
-	mu          sync.RWMutex
-	config      OIDCConfig
-	factory     func(config OIDCConfig) (Provider, error)
+	provider atomic.Value
 }
 
-// NewClient creates a new OIDC Client with the initial configuration.
-func NewClient(config OIDCConfig, factory func(config OIDCConfig) (Provider, error)) (*Client, error) {
-	if factory == nil {
-		return nil, errors.New("factory cannot be nil")
-	}
-	prov, err := factory(config)
-	if err != nil {
-		return nil, err
-	}
-	c := &Client{
-		config:  config,
-		factory: factory,
-	}
-	c.providerVal.Store(prov)
-	return c, nil
+func NewClient(initial OIDCProvider) *Client {
+	c := &Client{}
+	c.provider.Store(initial)
+	return c
 }
 
-// GetProvider returns the active Provider atomically.
-func (c *Client) GetProvider() Provider {
-	return c.providerVal.Load().(Provider)
+func (c *Client) GetProvider() OIDCProvider {
+	return c.provider.Load().(OIDCProvider)
 }
 
-// UpdateConfig updates the OIDC configuration atomically.
-// If the new configuration is invalid, it logs the error and continues using the last-known-good configuration.
-func (c *Client) UpdateConfig(newConfig OIDCConfig) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	// Try to initialize the new provider
-	newProv, err := c.factory(newConfig)
-	if err != nil {
-		// Graceful Fallback: keep the old provider and return the error
-		return err
-	}
-
-	// Atomic Swap
-			c.providerVal.Store(newProv)
-	c.config = newConfig
-	return nil
-}
-
-// GetConfig returns the current configuration in a thread-safe manner.
-func (c *Client) GetConfig() OIDCConfig {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.config
+func (c *Client) UpdateProvider(newProvider OIDCProvider) {
+	c.provider.Store(newProvider)
 }
