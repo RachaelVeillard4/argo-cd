@@ -3,105 +3,58 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"time"
 
-	"github.com/argoproj/argo-cd/util/oidc"
+	"github.com/argoproj/argo-cd/server/apiserver"
 	"github.com/argoproj/argo-cd/util/settings"
 )
 
 func main() {
-	fmt.Println("Starting OIDC Hot-Reload Demonstration...")
+	fmt.Println("Starting OIDC Hot-Reload Demo...")
 
 	initialSettings := &settings.Settings{
-		OIDCIssuer:       "https://issuer.com",
-		OIDCClientID:     "client-id",
-		OIDCClientSecret: "secret-v1",
+		OIDC: settings.OIDCConfig{
+			Issuer:       "https://issuer.example.com",
+			ClientID:     "client-id",
+			ClientSecret: "secret-v1",
+		},
 	}
+
 	settingsMgr := settings.NewSettingsManager(initialSettings)
 
-	factory := func(config oidc.OIDCConfig) (oidc.Provider, error) {
-		if config.Issuer == "" {
-			return nil, fmt.Errorf("invalid issuer")
-		}
-		return &mockProvider{config: config}, nil
-	}
-
-	initialConfig := oidc.OIDCConfig{
-		Issuer:       initialSettings.OIDCIssuer,
-		ClientID:     initialSettings.OIDCClientID,
-		ClientSecret: initialSettings.OIDCClientSecret,
-	}
-	oidcClient, err := oidc.NewClient(initialConfig, factory)
+	server, err := apiserver.NewAPIServer(settingsMgr)
 	if err != nil {
-		log.Fatalf("Failed to initialize OIDC client: %v", err)
+		panic(err)
 	}
 
-	settingsMgr.Subscribe(func(s *settings.Settings) {
-		newConfig := oidc.OIDCConfig{
-			Issuer:       s.OIDCIssuer,
-			ClientID:     s.OIDCClientID,
-			ClientSecret: s.OIDCClientSecret,
-		}
-		log.Printf("[Settings Watcher] Detected settings change. Reloading OIDC configuration...")
-		if err := oidcClient.UpdateConfig(newConfig); err != nil {
-			log.Printf("[Settings Watcher] Error reloading OIDC configuration (falling back to last-known-good): %v", err)
-		} else {
-			log.Printf("[Settings Watcher] OIDC configuration successfully reloaded.")
-		}
-	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	ctx := context.Background()
+	server.Start(ctx)
 
-	prov := oidcClient.GetProvider()
-	verifier := prov.Verifier()
-	_, err = verifier.Verify(ctx, "secret-v1")
-	log.Printf("Verification with secret-v1: success=%t (err=%v)", err == nil, err)
+	// Verify with initial secret
+	_, err = server.VerifyToken("valid-token-for-secret-v1")
+	fmt.Printf("Verification with secret-v1: %v\n", err == nil)
 
+	// Update settings with new secret
 	newSettings := &settings.Settings{
-		OIDCIssuer:       "https://issuer.com",
-		OIDCClientID:     "client-id",
-		OIDCClientSecret: "secret-v2",
+		OIDC: settings.OIDCConfig{
+			Issuer:       "https://issuer.example.com",
+			ClientID:     "client-id",
+			ClientSecret: "secret-v2",
+		},
 	}
+
 	settingsMgr.UpdateSettings(newSettings)
 
-	prov = oidcClient.GetProvider()
-	verifier = prov.Verifier()
-	_, err = verifier.Verify(ctx, "secret-v2")
-	log.Printf("Verification with secret-v2 (after update): success=%t (err=%v)", err == nil, err)
+	// Allow some time for the goroutine to process the update
+	time.Sleep(100 * time.Millisecond)
 
-	_, err = verifier.Verify(ctx, "secret-v1")
-	log.Printf("Verification with secret-v1 (after update): success=%t (err=%v)", err == nil, err)
+	// Verify with new secret
+	_, err = server.VerifyToken("valid-token-for-secret-v2")
+	fmt.Printf("Verification with secret-v2: %v\n", err == nil)
 
-	invalidSettings := &settings.Settings{
-		OIDCIssuer:       "",
-		OIDCClientID:     "client-id",
-		OIDCClientSecret: "secret-invalid",
-	}
-	settingsMgr.UpdateSettings(invalidSettings)
-
-	prov = oidcClient.GetProvider()
-	verifier = prov.Verifier()
-	_, err = verifier.Verify(ctx, "secret-v2")
-	log.Printf("Verification with secret-v2 (after invalid update): success=%t (err=%v)", err == nil, err)
-}
-
-type mockProvider struct {
-	config oidc.OIDCConfig
-}
-
-func (m *mockProvider) Verifier() oidc.TokenVerifier {
-	return &mockVerifier{config: m.config}
-}
-
-type mockVerifier struct {
-	config oidc.OIDCConfig
-}
-
-func (v *mockVerifier) Verify(ctx context.Context, token string) (*oidc.Claims, error) {
-	time.Sleep(10 * time.Millisecond)
-	if token != v.config.ClientSecret {
-		return nil, fmt.Errorf("invalid token/secret mismatch")
-	}
-	return &oidc.Claims{Subject: "user", Email: "user@example.com"}, nil
+	// Verify old secret fails
+	_, err = server.VerifyToken("valid-token-for-secret-v1")
+	fmt.Printf("Verification with old secret-v1: %v\n", err == nil)
 }
